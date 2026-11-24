@@ -11,8 +11,8 @@ project(
     DESCRIPTION "FUSE filesystem for CUE files support, inspired by trackfs"
 )
 
-option( QSEFS_INSTALL  OFF )
-option( QSEFS_SELFTEST OFF )
+option( QSEFS_INSTALL  "Configure qsefs for installation" OFF )
+option( QSEFS_SELFTEST "Build qsefs unit tests"           OFF )
 
 set( CMAKE_CXX_MODULE_STD        ON )
 set( CMAKE_CXX_STANDARD          26 )
