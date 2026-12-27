@@ -68,8 +68,16 @@ std::vector<u8> WAVHeader::pack(u32 data_size, const Metadata& meta) const {
     }
 
     return wav::Riff{
-        .info = {
+        .info_list = {
             .metadata = write_metadata(meta),
+        },
+        .info_id3 = {
+            .metadata = {
+                // Stub values for lufs not to trip over files
+                { "REPLAYGAIN_TRACK_GAIN",     "-0.00 dB"    },
+                { "REPLAYGAIN_TRACK_PEAK",     "1.000000"    },
+                { "REPLAYGAIN_TRACK_LOUDNESS", "-18.00 LUFS" },
+            },
         },
         .fmt = {
             .tag             = std::to_underlying(this->tag),

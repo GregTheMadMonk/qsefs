@@ -33,11 +33,15 @@ concept chunk = (!stdm::annotations_of_with_type(^^T, ^^Chunk).empty());
 { return !stdm::annotations_of_with_type(i, ^^Skip).empty(); }
 
 struct [[=Chunk{"RIFF"}, ="WAVE"_fs]] Riff {
-    struct [[=Chunk{"LIST"}, ="INFO"_fs]] Info {
+    struct [[=Chunk{"LIST"}, ="INFO"_fs]] {
         std::vector<char> metadata;
-    } info;
+    } info_list;
 
-    struct [[=Chunk{"fmt "}]] Fmt {
+    struct [[=Chunk{"id3 "}]] Id3 {
+        std::unordered_map<std::string, std::string> metadata;
+    } info_id3;
+
+    struct [[=Chunk{"fmt "}]] {
         u16 tag;
         u16 channels;
         u32 sample_rate;
@@ -56,6 +60,7 @@ struct [[=Chunk{"RIFF"}, ="WAVE"_fs]] Riff {
             4 /* "RIFF" */
             + sizeof(ChunkSize)
             + chunk_size(*this)
+            - this->data.data_size
         );
         uz cursor = 0;
         write(*this, ret, cursor);
@@ -88,9 +93,11 @@ private:
             if constexpr (!is_skipped(mem)) {
                 size += dxx::overload::Overload{
                     [] <chunk T1> (const T1& t1) {
+                        // Child chunk will be forced to be even-sized
+                        const auto sz = chunk_size(t1);
                         return 4 /* sizeof name str */
                              + sizeof(ChunkSize)
-                             + chunk_size(t1);
+                             + sz + (sz % 2);
                     },
                     [] (const std::vector<char>& v) { return v.size(); },
                     [] (const auto& misc) { return sizeof(misc); },
@@ -99,6 +106,24 @@ private:
         }
         return size;
     } // <-- static ChunkSize chunk_size(t)
+
+    [[nodiscard]] static ChunkSize chunk_size(const Data& data)
+    { return data.data_size; }
+
+    [[nodiscard]] static ChunkSize chunk_size(const Id3& id3) {
+        ChunkSize ret = 3 /* "ID3" */ + 2 /* version */ + 1 /* flags */;
+        ret          += sizeof(ChunkSize);
+        for (const auto& [ k, v ] : id3.metadata) {
+            ret += 4                 // "TXXX"
+                 + sizeof(ChunkSize)
+                 + sizeof(u16)       // Flags
+                 + 1                 // Encoding
+                 + k.size()
+                 + 1                 // Null terminator
+                 + v.size();
+        }
+        return ret;
+    } // <-- ChunkSize chunk_size(id3)
 
     template <chunk T>
     static void write(const T& t, std::vector<u8>& data, uz& offset) {
@@ -114,11 +139,10 @@ private:
             stdm::annotations_of_with_type(^^T, ^^Chunk)[0]
         ); // <-- name
 
-        for (char c : name.view()) {
-            write(c, data, offset);
-        }
+        write(name.view(), data, offset);
 
-        write(chunk_size(t), data, offset);
+        const auto size = chunk_size(t);
+        write(size, data, offset);
 
         template for (constexpr auto p : pfx) {
             static constexpr auto type = stdm::type_of(p);
@@ -128,9 +152,7 @@ private:
             ) {
                 using Type = [:type:];
                 static constexpr auto v = stdm::extract<Type>(p);
-                for (char c : v.view()) {
-                    write(c, data, offset);
-                }
+                write(v.view(), data, offset);
             }
         }
 
@@ -139,18 +161,22 @@ private:
                 write(t.[:mem:], data, offset);
             }
         }
+
+        if (size % 2 != 0) {
+            write('\0', data, offset);
+        }
     } // <-- void write(t, ptr)
 
     static void write(u8 byte, std::vector<u8>& data, uz& offset)
     { data.at(offset++) = byte; }
 
-    template <typename T>
+    template <typename T, auto as = std::endian::little>
     requires (std::is_scalar_v<T>)
     static void write(const T& t, std::vector<u8>& data, uz& offset) {
         const auto bytes = std::bit_cast<std::array<u8, sizeof(T)>>(t);
 
         for (uz i = 0; i < sizeof(T); ++i) {
-            if constexpr (std::endian::native == std::endian::little) {
+            if constexpr (std::endian::native == as) {
                 write(bytes[i], data, offset);
             } else {
                 write(bytes[sizeof(T) - 1 - i], data, offset);
@@ -158,12 +184,49 @@ private:
         }
     } // <-- void write(const T& t)
 
-    template <typename T>
-    static void write(const std::vector<T>& v, std::vector<u8>& data, uz& off) {
-        for (const auto& t : v) {
+    template <stdr::input_range R>
+    static void write(R&& r, std::vector<u8>& data, uz& off) {
+        for (const auto& t : r) {
             write(t, data, off);
         }
-    } // <-- write(v, data, off)
+    } // <-- write(r, data, off)
+
+    static void write(const Id3& id3, std::vector<u8>& data, uz& off) {
+        using namespace std::literals;
+        const auto size      = chunk_size(id3);
+        write("id3 "sv, data, off);
+        write(size, data, off);
+
+        write("ID3"sv, data, off);
+        write("\x03\x00"sv, data, off); // version 2.3.0
+        write('\0', data, off);         // no flags
+
+        const auto tags_size = size - 3 - 2 - 1 - sizeof(ChunkSize);
+
+        // Write syncafe tags_size
+        write(static_cast<u8>((tags_size >> 21) & 0x7f), data, off);
+        write(static_cast<u8>((tags_size >> 14) & 0x7f), data, off);
+        write(static_cast<u8>((tags_size >>  7) & 0x7f), data, off);
+        write(static_cast<u8>( tags_size        & 0x7f), data, off);
+
+        for (const auto& [ k, v ] : id3.metadata) {
+            write("TXXX"sv, data, off);
+
+            // see chunk_size for Id3
+            const ChunkSize payload_size = 1 + k.size() + 1 + v.size();
+            write<ChunkSize, std::endian::big>(payload_size, data, off);
+            write("\0\0"sv, data, off); // flags
+
+            write('\0', data, off); // encoding
+            write(k, data, off);
+            write('\0', data, off); // null-terminator
+            write(v, data, off);
+        }
+
+        if (size % 2 != 0) {
+            write('\0', data, off);
+        }
+    } // <-- write(id3, data, off)
 }; // <-- struct Riff
 
 } // <-- namespace qsefs::cvt::wav
