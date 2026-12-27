@@ -1,0 +1,169 @@
+/**
+ * @file  wav.xx
+ * @brief Handles RIFF chunk and its subchunks, and their conversion to binary
+ *
+ * This is a rather overkill way to do this quite simple thing, but I've had
+ * bugs with making it the "easy" way, so here I decided to make something
+ * more automatic and less error-prone
+ */
+export module qsefs.cvt:wav;
+
+import dxx.assert;
+import dxx.cstd.fixed;
+import dxx.overload;
+import dxx.utils;
+import stl;
+
+import qsefs.metadata;
+
+using namespace dxx::utils::literals;
+
+namespace qsefs::cvt::wav {
+
+using ChunkSize = u32;
+
+struct Chunk : public dxx::utils::FixedString<char, 5> {};
+
+constexpr struct Skip {} skip;
+
+template <typename T>
+concept chunk = (!stdm::annotations_of_with_type(^^T, ^^Chunk).empty());
+
+[[nodiscard]] consteval bool is_skipped(stdm::info i)
+{ return !stdm::annotations_of_with_type(i, ^^Skip).empty(); }
+
+struct [[=Chunk{"RIFF"}, ="WAVE"_fs]] Riff {
+    struct [[=Chunk{"LIST"}, ="INFO"_fs]] Info {
+        std::vector<char> metadata;
+    } info;
+
+    struct [[=Chunk{"fmt "}]] Fmt {
+        u16 tag;
+        u16 channels;
+        u32 sample_rate;
+        u32 byte_rate;
+        u16 alignment;
+        u16 bits_per_sample;
+    } fmt;
+
+    struct [[=Chunk{"data"}]] Data {
+        [[=skip]] ChunkSize data_size;
+    } data;
+
+    [[nodiscard]] std::vector<u8> pack() const {
+        std::vector<u8> ret{};
+        ret.resize(
+            4 /* "RIFF" */
+            + sizeof(ChunkSize)
+            + chunk_size(*this)
+        );
+        uz cursor = 0;
+        write(*this, ret, cursor);
+        dxx::assert::check[cursor] == ret.size();
+        return ret;
+    } // <-- void pack() const
+
+private:
+    template <chunk T>
+    [[nodiscard]] static ChunkSize chunk_size(const T& t) {
+        static constexpr auto ac   = stdm::access_context::current();
+        static constexpr auto mems = std::define_static_array(
+            stdm::nonstatic_data_members_of(^^T, ac)
+        ); // <-- mems
+        static constexpr auto pfx = std::define_static_array(
+            stdm::annotations_of(^^T)
+        ); // <-- pfx
+
+        ChunkSize size = 0;
+        template for (constexpr auto p : pfx) {
+            static constexpr auto type = stdm::type_of(p);
+            if constexpr (
+                stdm::has_template_arguments(type)
+                && stdm::template_of(type) == ^^dxx::utils::FixedString
+            ) {
+                size += [:type:]::size();
+            }
+        }
+        template for (constexpr auto mem : mems) {
+            if constexpr (!is_skipped(mem)) {
+                size += dxx::overload::Overload{
+                    [] <chunk T1> (const T1& t1) {
+                        return 4 /* sizeof name str */
+                             + sizeof(ChunkSize)
+                             + chunk_size(t1);
+                    },
+                    [] (const std::vector<char>& v) { return v.size(); },
+                    [] (const auto& misc) { return sizeof(misc); },
+                }(t.[:mem:]);
+            }
+        }
+        return size;
+    } // <-- static ChunkSize chunk_size(t)
+
+    template <chunk T>
+    static void write(const T& t, std::vector<u8>& data, uz& offset) {
+        static constexpr auto ac   = stdm::access_context::current();
+        static constexpr auto mems = std::define_static_array(
+            stdm::nonstatic_data_members_of(^^T, ac)
+        ); // <-- mems
+        static constexpr auto pfx = std::define_static_array(
+            stdm::annotations_of(^^T)
+        ); // <-- pfx
+
+        const auto name = stdm::extract<Chunk>(
+            stdm::annotations_of_with_type(^^T, ^^Chunk)[0]
+        ); // <-- name
+
+        for (char c : name.view()) {
+            write(c, data, offset);
+        }
+
+        write(chunk_size(t), data, offset);
+
+        template for (constexpr auto p : pfx) {
+            static constexpr auto type = stdm::type_of(p);
+            if constexpr (
+                stdm::has_template_arguments(type)
+                && stdm::template_of(type) == ^^dxx::utils::FixedString
+            ) {
+                using Type = [:type:];
+                static constexpr auto v = stdm::extract<Type>(p);
+                for (char c : v.view()) {
+                    write(c, data, offset);
+                }
+            }
+        }
+
+        template for (constexpr auto mem : mems) {
+            if constexpr (!is_skipped(mem)) {
+                write(t.[:mem:], data, offset);
+            }
+        }
+    } // <-- void write(t, ptr)
+
+    static void write(u8 byte, std::vector<u8>& data, uz& offset)
+    { data.at(offset++) = byte; }
+
+    template <typename T>
+    requires (std::is_scalar_v<T>)
+    static void write(const T& t, std::vector<u8>& data, uz& offset) {
+        const auto bytes = std::bit_cast<std::array<u8, sizeof(T)>>(t);
+
+        for (uz i = 0; i < sizeof(T); ++i) {
+            if constexpr (std::endian::native == std::endian::little) {
+                write(bytes[i], data, offset);
+            } else {
+                write(bytes[sizeof(T) - 1 - i], data, offset);
+            }
+        }
+    } // <-- void write(const T& t)
+
+    template <typename T>
+    static void write(const std::vector<T>& v, std::vector<u8>& data, uz& off) {
+        for (const auto& t : v) {
+            write(t, data, off);
+        }
+    } // <-- write(v, data, off)
+}; // <-- struct Riff
+
+} // <-- namespace qsefs::cvt::wav

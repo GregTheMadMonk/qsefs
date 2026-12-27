@@ -4,6 +4,8 @@ import qsefs.metadata;
 import qsefs.mmap;
 import stl;
 
+export import :wav;
+
 extern "C" { // could just include headers, but don't want to
 
 struct AVCodec;

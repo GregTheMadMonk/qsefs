@@ -62,81 +62,31 @@ static std::vector<char> write_metadata(const Metadata& meta) {
 } // <-- std::vector<char> write_metadata(writer)
 
 std::vector<u8> WAVHeader::pack(u32 data_size, const Metadata& meta) const {
-    std::vector<u8> ret{};
-
-    const auto metadata = write_metadata(meta);
-    const u32 metadata_size = metadata.size() + 4 * 3;
-
-    static_assert(riff_size + fmt_size + 8 == 44);
-    // Calculate the header size
-    ret.resize(riff_size + fmt_size + 8 + metadata_size, 0);
-    uz cur = 0; // "cursor"
-
-    const auto write = dxx::overload::Overload{
-        [&ret, &cur] (u8 byte) {
-            ret.at(cur++) = byte;
-        },
-        [] <uz n> (this auto& self, const char (&str)[n]) {
-            for (uz i = 0; i < n - 1; ++i) {
-                self(str[i]);
-            }
-        },
-        [] <typename T> (this auto& self, const T& v) {
-            const auto buf = std::bit_cast<std::array<u8, sizeof(T)>>(v);
-
-            for (u8 byte : buf) {
-                self(byte);
-            }
-        },
-    }; // <-- write(v)
-
-    // riff chunk id
-    write("RIFF");
-    // riff chunk size
-    write(u32{ riff_size - (2 * 4) + fmt_size + data_size + metadata_size });
-    // wave id
-    write("WAVE");
-
-    write("LIST");
-    write(metadata_size - 8);
-    write("INFO");
-    for (char c : metadata) {
-        write(c);
-    }
-
-    // fmt chunk id
-    write("fmt ");
-    // fmt chunk size
-    write(static_cast<u32>(fmt_size - 2 * 4));
-    // format tag
-    write(std::to_underlying(this->tag));
-
-    write(this->channels);
-    write(this->sample_rate);
-
     if (this->bits_per_sample % 8 != 0) {
         throw "Bits per sample that's not divisible by 8 is unsupported: {}"_err
               (this->bits_per_sample);
     }
 
-    write(
-        static_cast<u32>(
-            this->sample_rate
-            * (this->bits_per_sample / 8)
-            * this->channels
-        )
-    ); // byte rate
-
-    write(
-        static_cast<u16>(this->channels * this->bits_per_sample / 8)
-    ); // alignment
-
-    write(this->bits_per_sample);
-
-    write("data");
-    write(data_size);
-
-    return ret;
+    return wav::Riff{
+        .info = {
+            .metadata = write_metadata(meta),
+        },
+        .fmt = {
+            .tag             = std::to_underlying(this->tag),
+            .channels        = this->channels,
+            .sample_rate     = this->sample_rate,
+            .byte_rate       = this->sample_rate
+                               * (this->bits_per_sample / 8)
+                               * this->channels,
+            .alignment       = static_cast<u16>(
+                this->channels * this->bits_per_sample / 8
+            ),
+            .bits_per_sample = this->bits_per_sample,
+        },
+        .data = {
+            .data_size = data_size,
+        },
+    }.pack();
 } // <-- vector<u8> WAVHeader::pack(data_size, meta) const
 
 u32 WAVHeader::data_size_for(const Duration& dur) const {
